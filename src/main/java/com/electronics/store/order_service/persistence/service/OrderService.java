@@ -10,6 +10,7 @@ import com.electronics.store.order_service.persistence.model.OutboxEvent;
 import com.electronics.store.order_service.persistence.model.OrderItem;
 import com.electronics.store.order_service.persistence.repositories.OrderRepository;
 import com.electronics.store.order_service.persistence.service.exceptions.*;
+import com.electronics.store.order_service.processor.Saga;
 import com.electronics.store.order_service.rabbit.message.InventoryFailedData;
 import com.electronics.store.order_service.rabbit.message.InventoryReservedData;
 import com.electronics.store.order_service.rabbit.message.ReservedItem;
@@ -26,8 +27,7 @@ import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Function;
 
-import io.micrometer.core.instrument.Timer;
-
+import static io.micrometer.core.instrument.Timer.Sample;
 import static com.electronics.store.order_service.persistence.enums.OrderStatus.*;
 import static com.electronics.store.order_service.persistence.enums.PublishmentStatus.*;
 import static com.electronics.store.order_service.persistence.enums.EventType.*;
@@ -50,24 +50,25 @@ public class OrderService {
         return orderRepository.findOrderWithItemsById(orderId);
     }
 
+    @Saga(ORDER_CREATED)
     @Transactional
     public Order persist(@Valid CreateOrderRequest request) {
-        Timer.Sample sample = metrics.startOrderCreationTimer();
+        final Sample orderCreationTimer = metrics.startOrderCreationTimer();
         try {
             final Order order = orderRepository.save(createOrder(request));
             outboxEventService.persist(createOutboxEventForNewOrder(order));
             publishTriggerEvent(new PublishmentTriggerEvent(order.getId()));
             log.info("Order stored orderId: {}", order.getId());
-            metrics.incrementOrdersCreated();
             return order;
         } finally {
-            metrics.stopOrderCreationTimer(sample);
+            metrics.recordOrderCreationTimer(orderCreationTimer);
         }
     }
 
+    @Saga(ORDER_CANCELLED)
     @Transactional
     public void cancelOrder(UUID orderId) {
-        Timer.Sample sample = metrics.startOrderCancellationTimer();
+        final Sample orderCancellationTimer = metrics.startOrderCancellationTimer();
         try {
             final OutboxEvent outboxEvent = outboxEventService.findLastByOrderIdForUpdate(orderId)
                     .orElseThrow(() -> new OutboxEventNotFoundException("Outbox event with orderId: " + orderId + " not found!"));
@@ -80,7 +81,6 @@ public class OrderService {
                             "orders: {}, outboxEvents: {}", orderRows, outboxEventRows);
                 }
                 log.info("Outbox event with orderId: {} is cancelled", orderId);
-                metrics.incrementOrdersCancelled();
                 return;
             } else if (ORDER_CANCELLED.equals(outboxEvent.getEventType())) {
                 log.info("Outbox event cancelling with orderId: {} has already been triggered", orderId);
@@ -95,9 +95,8 @@ public class OrderService {
             outboxEventService.persist(createOutboxEventForCancelledOrder(order));
             publishTriggerEvent(new PublishmentTriggerEvent(orderId));
             log.info("Order orderId: {} is being cancelled", orderId);
-            metrics.incrementOrdersCancelled();
         } finally {
-            metrics.stopOrderCancellationTimer(sample);
+            metrics.recordOrderCancellationTimer(orderCancellationTimer);
         }
     }
 
@@ -105,9 +104,10 @@ public class OrderService {
         return orderRepository.findOrdersByCustomerId(customerId);
     }
 
+    @Saga(ORDER_MODIFIED)
     @Transactional
     public Order patch(@Valid UpdateOrderRequest request) {
-        Timer.Sample sample = metrics.startOrderModificationTimer();
+        final Sample orderModificationTimer = metrics.startOrderModificationTimer();
         try {
             final Set<RequestItem> newItems = request.itemsToUpdate();
             if (CollectionUtils.isEmpty(newItems)) {
@@ -146,13 +146,13 @@ public class OrderService {
             outboxEventService.persist(createOutboxEvent(order, order.getItems(), ORDER_MODIFIED, NEW));
             publishTriggerEvent(new PublishmentTriggerEvent(request.orderId()));
             log.info("Order patched: {}", order);
-            metrics.incrementOrdersModified();
             return order;
         } finally {
-            metrics.stopOrderModificationTimer(sample);
+            metrics.recordOrderModificationTimer(orderModificationTimer);
         }
     }
 
+    @Saga(INVENTORY_RESERVED)
     @Transactional
     public void updateReserved(UUID orderId, InventoryReservedData inventoryReserved) {
         log.info("Processing inventory reserved orderId: {}", orderId);
@@ -175,6 +175,7 @@ public class OrderService {
         metrics.incrementOrdersReserved();
     }
 
+    @Saga(INVENTORY_FAILED)
     @Transactional
     public void updateReservationFailed(UUID orderId, InventoryFailedData inventoryFailedData) {
         log.info("Processing inventory reservation failed, orderId: {}", orderId);

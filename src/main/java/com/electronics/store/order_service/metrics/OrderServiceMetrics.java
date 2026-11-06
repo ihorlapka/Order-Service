@@ -5,16 +5,11 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.TimeUnit;
-
 @Component
 public class OrderServiceMetrics {
 
     private final MeterRegistry meterRegistry;
 
-    private final Counter ordersCreated;
-    private final Counter ordersCancelled;
-    private final Counter ordersModified;
     private final Counter ordersReserved;
     private final Counter ordersReservationFailed;
     private final Counter ordersShipped;
@@ -27,90 +22,60 @@ public class OrderServiceMetrics {
     private final Timer orderCreationTimer;
     private final Timer orderCancellationTimer;
     private final Timer orderModificationTimer;
-    private final Timer outboxProcessingTimer;
 
     public OrderServiceMetrics(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
 
-        this.ordersCreated = Counter.builder("orders.created.total")
-                .description("Total number of orders created")
-                .register(meterRegistry);
-
-        this.ordersCancelled = Counter.builder("orders.cancelled.total")
-                .description("Total number of orders cancelled")
-                .register(meterRegistry);
-
-        this.ordersModified = Counter.builder("orders.modified.total")
-                .description("Total number of orders modified")
-                .register(meterRegistry);
-
-        this.ordersReserved = Counter.builder("orders.reserved.total")
+        this.ordersReserved = Counter.builder("orders_reserved_total")
                 .description("Total number of orders reserved")
                 .register(meterRegistry);
 
-        this.ordersReservationFailed = Counter.builder("orders.reservation_failed.total")
+        this.ordersReservationFailed = Counter.builder("orders_reservation_failed_total")
                 .description("Total number of orders with reservation failed")
                 .register(meterRegistry);
 
-        this.ordersShipped = Counter.builder("orders.shipped.total")
+        this.ordersShipped = Counter.builder("orders_shipped_total")
                 .description("Total number of orders shipped")
                 .register(meterRegistry);
 
-        this.ordersDelivered = Counter.builder("orders.delivered.total")
+        this.ordersDelivered = Counter.builder("orders_delivered_total")
                 .description("Total number of orders delivered")
                 .register(meterRegistry);
 
-        this.ordersDeliveryFailed = Counter.builder("orders.delivery_failed.total")
+        this.ordersDeliveryFailed = Counter.builder("orders_delivery_failed_total")
                 .description("Total number of orders with delivery failed")
                 .register(meterRegistry);
 
-        this.ordersPaid = Counter.builder("orders.paid.total")
+        this.ordersPaid = Counter.builder("orders_paid_total")
                 .description("Total number of orders paid")
                 .register(meterRegistry);
 
-        this.ordersPaymentStuck = Counter.builder("orders.payment_stuck.total")
+        this.ordersPaymentStuck = Counter.builder("orders_payment_stuck_total")
                 .description("Total number of orders with payment stuck")
                 .register(meterRegistry);
 
-        this.outboxEventsPublished = Counter.builder("outbox.events.published.total")
+        this.outboxEventsPublished = Counter.builder("outbox_events_published_total")
                 .description("Total number of outbox events published")
                 .register(meterRegistry);
 
-        this.outboxEventsFailed = Counter.builder("outbox.events.failed.total")
+        this.outboxEventsFailed = Counter.builder("outbox_events_failed_total")
                 .description("Total number of outbox events failed to publish")
                 .register(meterRegistry);
 
-        this.orderCreationTimer = Timer.builder("orders.creation.duration")
+        this.orderCreationTimer = Timer.builder("orders_creation_duration")
                 .description("Time taken to create an order")
                 .publishPercentileHistogram(true)
                 .register(meterRegistry);
 
-        this.orderCancellationTimer = Timer.builder("orders.cancellation.duration")
+        this.orderCancellationTimer = Timer.builder("orders_cancellation_duration")
                 .description("Time taken to cancel an order")
                 .publishPercentileHistogram(true)
                 .register(meterRegistry);
 
-        this.orderModificationTimer = Timer.builder("orders.modification.duration")
+        this.orderModificationTimer = Timer.builder("orders_modification_duration")
                 .description("Time taken to modify an order")
                 .publishPercentileHistogram(true)
                 .register(meterRegistry);
-
-        this.outboxProcessingTimer = Timer.builder("outbox.processing.duration")
-                .description("Time taken to process outbox events batch")
-                .publishPercentileHistogram(true)
-                .register(meterRegistry);
-    }
-
-    public void incrementOrdersCreated() {
-        ordersCreated.increment();
-    }
-
-    public void incrementOrdersCancelled() {
-        ordersCancelled.increment();
-    }
-
-    public void incrementOrdersModified() {
-        ordersModified.increment();
     }
 
     public void incrementOrdersReserved() {
@@ -153,7 +118,7 @@ public class OrderServiceMetrics {
         return Timer.start(meterRegistry);
     }
 
-    public void stopOrderCreationTimer(Timer.Sample sample) {
+    public void recordOrderCreationTimer(Timer.Sample sample) {
         sample.stop(orderCreationTimer);
     }
 
@@ -161,7 +126,7 @@ public class OrderServiceMetrics {
         return Timer.start(meterRegistry);
     }
 
-    public void stopOrderCancellationTimer(Timer.Sample sample) {
+    public void recordOrderCancellationTimer(Timer.Sample sample) {
         sample.stop(orderCancellationTimer);
     }
 
@@ -169,27 +134,8 @@ public class OrderServiceMetrics {
         return Timer.start(meterRegistry);
     }
 
-    public void stopOrderModificationTimer(Timer.Sample sample) {
+    public void recordOrderModificationTimer(Timer.Sample sample) {
         sample.stop(orderModificationTimer);
     }
 
-    public Timer.Sample startOutboxProcessingTimer() {
-        return Timer.start(meterRegistry);
-    }
-
-    public void stopOutboxProcessingTimer(Timer.Sample sample) {
-        sample.stop(outboxProcessingTimer);
-    }
-
-    public double getHibernateSessionCount() {
-        return meterRegistry.get("hibernate.sessions.open").gauge().value();
-    }
-
-    public double getJdbcConnectionsActive() {
-        return meterRegistry.get("hikaricp.connections.active").gauge().value();
-    }
-
-    public double getJdbcConnectionsIdle() {
-        return meterRegistry.get("hikaricp.connections.idle").gauge().value();
-    }
 }
