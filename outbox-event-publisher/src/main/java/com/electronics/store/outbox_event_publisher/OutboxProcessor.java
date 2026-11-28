@@ -2,6 +2,8 @@ package com.electronics.store.outbox_event_publisher;
 
 import com.electronics.store.outbox_event_publisher.event.Event;
 import com.electronics.store.outbox_event_publisher.event.EventService;
+import com.electronics.store.outbox_event_publisher.metrics.OutboxMetrics;
+import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,10 +19,12 @@ public class OutboxProcessor<E extends Event> {
     private final EventPublisher publisher;
     private final EventService<E> eventService;
     private final int eventsBatchSize;
+    private final OutboxMetrics metrics;
 
 
     @Transactional
     public ProcessingResult processBatch() {
+        final Timer.Sample outboxProcessingTimer = metrics.startOutboxProcessingTimer();
         final List<E> freshEvents = eventService.findFreshEventsForUpdate(eventsBatchSize);
         if (freshEvents.isEmpty()) {
             return new ProcessingResult(false, false);
@@ -44,6 +48,7 @@ public class OutboxProcessor<E extends Event> {
                     "be retried in next iteration", publishedIds, updatedRows);
         }
         log.info("Updated event status to PUBLISHED for events with eventIds: {}", publishedIds);
+        metrics.stopOutboxProcessingTimer(outboxProcessingTimer);
         return new ProcessingResult(true, hasError);
     }
 

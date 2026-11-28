@@ -3,12 +3,14 @@ package com.electronics.store.order_service.persistence.service;
 import com.electronics.store.order_service.controllers.dto.RequestItem;
 import com.electronics.store.order_service.controllers.misc.CreateOrderRequest;
 import com.electronics.store.order_service.controllers.misc.UpdateOrderRequest;
+import com.electronics.store.order_service.metrics.OrderServiceMetrics;
 import com.electronics.store.order_service.persistence.enums.OrderStatus;
 import com.electronics.store.order_service.persistence.model.Order;
 import com.electronics.store.order_service.persistence.model.OutboxEvent;
 import com.electronics.store.order_service.persistence.model.OrderItem;
 import com.electronics.store.order_service.persistence.repositories.OrderRepository;
 import com.electronics.store.order_service.persistence.service.exceptions.*;
+import com.electronics.store.order_service.processor.Saga;
 import com.electronics.store.order_service.rabbit.message.InventoryFailedData;
 import com.electronics.store.order_service.rabbit.message.InventoryReservedData;
 import com.electronics.store.order_service.rabbit.message.ReservedItem;
@@ -25,12 +27,12 @@ import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Function;
 
+import static io.micrometer.core.instrument.Timer.Sample;
 import static com.electronics.store.order_service.persistence.enums.OrderStatus.*;
 import static com.electronics.store.order_service.persistence.enums.PublishmentStatus.*;
 import static com.electronics.store.order_service.persistence.enums.EventType.*;
 import static com.electronics.store.order_service.persistence.mapping.EntityCreator.*;
 import static java.util.stream.Collectors.toMap;
-import static java.util.stream.Collectors.toSet;
 
 @Slf4j
 @Service
@@ -41,22 +43,28 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final OutboxEventService outboxEventService;
     private final ApplicationEventPublisher eventPublisher;
+    private final OrderServiceMetrics metrics;
 
     public Optional<Order> findByOrderWithItemsById(UUID orderId) {
         return orderRepository.findOrderWithItemsById(orderId);
     }
 
+    @Saga(ORDER_CREATED)
     @Transactional
     public Order persist(@Valid CreateOrderRequest request) {
+        final Sample orderCreationTimer = metrics.startOrderCreationTimer();
         final Order order = orderRepository.save(createOrder(request));
         outboxEventService.persist(createOutboxEventForNewOrder(order));
         publishTriggerEvent(new PublishmentTriggerEvent(order.getId()));
         log.info("Order stored orderId: {}", order.getId());
+        metrics.recordOrderCreationTimer(orderCreationTimer);
         return order;
     }
 
+    @Saga(ORDER_CANCELLED)
     @Transactional
     public void cancelOrder(UUID orderId) {
+        final Sample orderCancellationTimer = metrics.startOrderCancellationTimer();
         final OutboxEvent outboxEvent = outboxEventService.findLastByOrderIdForUpdate(orderId)
                 .orElseThrow(() -> new OutboxEventNotFoundException("Outbox event with orderId: " + orderId + " not found!"));
         log.info("Found the latest outbox event: {}", outboxEvent);
@@ -82,14 +90,17 @@ public class OrderService {
         outboxEventService.persist(createOutboxEventForCancelledOrder(order));
         publishTriggerEvent(new PublishmentTriggerEvent(orderId));
         log.info("Order orderId: {} is being cancelled", orderId);
+        metrics.recordOrderCancellationTimer(orderCancellationTimer);
     }
 
     public List<Order> findByCustomerId(UUID customerId) {
         return orderRepository.findOrdersByCustomerId(customerId);
     }
 
+    @Saga(ORDER_MODIFIED)
     @Transactional
     public Order patch(@Valid UpdateOrderRequest request) {
+        final Sample orderModificationTimer = metrics.startOrderModificationTimer();
         final Set<RequestItem> newItems = request.itemsToUpdate();
         if (CollectionUtils.isEmpty(newItems)) {
             throw new UpdateRequestIsNotValidException("Items to update should be present, orderId: " + request.orderId() + "!");
@@ -127,9 +138,11 @@ public class OrderService {
         outboxEventService.persist(createOutboxEvent(order, order.getItems(), ORDER_MODIFIED, NEW));
         publishTriggerEvent(new PublishmentTriggerEvent(request.orderId()));
         log.info("Order patched: {}", order);
+        metrics.recordOrderModificationTimer(orderModificationTimer);
         return order;
     }
 
+    @Saga(INVENTORY_RESERVED)
     @Transactional
     public void updateReserved(UUID orderId, InventoryReservedData inventoryReserved) {
         log.info("Processing inventory reserved orderId: {}", orderId);
@@ -149,13 +162,16 @@ public class OrderService {
             item.setDescription(reservedItem.description());
         });
         log.info("Order updated with reserved items: {} {}", orderId, reservedItemByItemId);
+        metrics.incrementOrdersReserved();
     }
 
+    @Saga(INVENTORY_FAILED)
     @Transactional
     public void updateReservationFailed(UUID orderId, InventoryFailedData inventoryFailedData) {
         log.info("Processing inventory reservation failed, orderId: {}", orderId);
         orderRepository.updateStatus(orderId, RESERVATION_FAILED);
         log.info("Order updated with reservation failed, orderId: {} {}", orderId, inventoryFailedData);
+        metrics.incrementOrdersReservationFailed();
     }
 
     private boolean canNotBeModified(OrderStatus status) {
@@ -179,11 +195,5 @@ public class OrderService {
         return items.stream()
                 .map(RequestItem::itemId)
                 .noneMatch(itemIdToCheck::equals);
-    }
-
-    private Set<UUID> getItemIds(Order order) {
-        return order.getItems().stream()
-                .map(OrderItem::getItemId)
-                .collect(toSet());
     }
 }
