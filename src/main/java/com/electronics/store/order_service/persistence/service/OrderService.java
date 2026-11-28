@@ -33,7 +33,6 @@ import static com.electronics.store.order_service.persistence.enums.PublishmentS
 import static com.electronics.store.order_service.persistence.enums.EventType.*;
 import static com.electronics.store.order_service.persistence.mapping.EntityCreator.*;
 import static java.util.stream.Collectors.toMap;
-import static java.util.stream.Collectors.toSet;
 
 @Slf4j
 @Service
