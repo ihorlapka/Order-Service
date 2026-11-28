@@ -54,50 +54,44 @@ public class OrderService {
     @Transactional
     public Order persist(@Valid CreateOrderRequest request) {
         final Sample orderCreationTimer = metrics.startOrderCreationTimer();
-        try {
-            final Order order = orderRepository.save(createOrder(request));
-            outboxEventService.persist(createOutboxEventForNewOrder(order));
-            publishTriggerEvent(new PublishmentTriggerEvent(order.getId()));
-            log.info("Order stored orderId: {}", order.getId());
-            return order;
-        } finally {
-            metrics.recordOrderCreationTimer(orderCreationTimer);
-        }
+        final Order order = orderRepository.save(createOrder(request));
+        outboxEventService.persist(createOutboxEventForNewOrder(order));
+        publishTriggerEvent(new PublishmentTriggerEvent(order.getId()));
+        log.info("Order stored orderId: {}", order.getId());
+        metrics.recordOrderCreationTimer(orderCreationTimer);
+        return order;
     }
 
     @Saga(ORDER_CANCELLED)
     @Transactional
     public void cancelOrder(UUID orderId) {
         final Sample orderCancellationTimer = metrics.startOrderCancellationTimer();
-        try {
-            final OutboxEvent outboxEvent = outboxEventService.findLastByOrderIdForUpdate(orderId)
-                    .orElseThrow(() -> new OutboxEventNotFoundException("Outbox event with orderId: " + orderId + " not found!"));
-            log.info("Found the latest outbox event: {}", outboxEvent);
-            if (NEW.equals(outboxEvent.getStatus()) && ORDER_CREATED.equals(outboxEvent.getEventType())) {
-                int orderRows = orderRepository.removeById(orderId);
-                int outboxEventRows = outboxEventService.removeByOrderId(orderId);
-                if (orderRows != 1 || outboxEventRows != 1) {
-                    log.error("Expected to be removed only one Order and one OutboxEvent but there were removed " +
-                            "orders: {}, outboxEvents: {}", orderRows, outboxEventRows);
-                }
-                log.info("Outbox event with orderId: {} is cancelled", orderId);
-                return;
-            } else if (ORDER_CANCELLED.equals(outboxEvent.getEventType())) {
-                log.info("Outbox event cancelling with orderId: {} has already been triggered", orderId);
-                throw new OrderIsAlreadyCancelledException("Outbox event with orderId: " + orderId + " is cancelled");
-            } else if (SHIPMENT_CREATED.equals(outboxEvent.getEventType()) || SHIPMENT_COMPLETED.equals(outboxEvent.getEventType())) {
-                log.info("Unable to cancel outbox event with orderId: {}, because shipment has already been started", orderId);
-                throw new OrderCancellationIsNotAllowedException("Unable to cancel outbox event with orderId: " + orderId +
-                        " because shipment has already been started");
+        final OutboxEvent outboxEvent = outboxEventService.findLastByOrderIdForUpdate(orderId)
+                .orElseThrow(() -> new OutboxEventNotFoundException("Outbox event with orderId: " + orderId + " not found!"));
+        log.info("Found the latest outbox event: {}", outboxEvent);
+        if (NEW.equals(outboxEvent.getStatus()) && ORDER_CREATED.equals(outboxEvent.getEventType())) {
+            int orderRows = orderRepository.removeById(orderId);
+            int outboxEventRows = outboxEventService.removeByOrderId(orderId);
+            if (orderRows != 1 || outboxEventRows != 1) {
+                log.error("Expected to be removed only one Order and one OutboxEvent but there were removed " +
+                        "orders: {}, outboxEvents: {}", orderRows, outboxEventRows);
             }
-            final Order order = orderRepository.findById(orderId).orElseThrow(() -> new OrderNotFoundException("Order with orderId: " + orderId + " not found!"));
-            order.setStatus(CANCELLED);
-            outboxEventService.persist(createOutboxEventForCancelledOrder(order));
-            publishTriggerEvent(new PublishmentTriggerEvent(orderId));
-            log.info("Order orderId: {} is being cancelled", orderId);
-        } finally {
-            metrics.recordOrderCancellationTimer(orderCancellationTimer);
+            log.info("Outbox event with orderId: {} is cancelled", orderId);
+            return;
+        } else if (ORDER_CANCELLED.equals(outboxEvent.getEventType())) {
+            log.info("Outbox event cancelling with orderId: {} has already been triggered", orderId);
+            throw new OrderIsAlreadyCancelledException("Outbox event with orderId: " + orderId + " is cancelled");
+        } else if (SHIPMENT_CREATED.equals(outboxEvent.getEventType()) || SHIPMENT_COMPLETED.equals(outboxEvent.getEventType())) {
+            log.info("Unable to cancel outbox event with orderId: {}, because shipment has already been started", orderId);
+            throw new OrderCancellationIsNotAllowedException("Unable to cancel outbox event with orderId: " + orderId +
+                    " because shipment has already been started");
         }
+        final Order order = orderRepository.findById(orderId).orElseThrow(() -> new OrderNotFoundException("Order with orderId: " + orderId + " not found!"));
+        order.setStatus(CANCELLED);
+        outboxEventService.persist(createOutboxEventForCancelledOrder(order));
+        publishTriggerEvent(new PublishmentTriggerEvent(orderId));
+        log.info("Order orderId: {} is being cancelled", orderId);
+        metrics.recordOrderCancellationTimer(orderCancellationTimer);
     }
 
     public List<Order> findByCustomerId(UUID customerId) {
@@ -108,48 +102,45 @@ public class OrderService {
     @Transactional
     public Order patch(@Valid UpdateOrderRequest request) {
         final Sample orderModificationTimer = metrics.startOrderModificationTimer();
-        try {
-            final Set<RequestItem> newItems = request.itemsToUpdate();
-            if (CollectionUtils.isEmpty(newItems)) {
-                throw new UpdateRequestIsNotValidException("Items to update should be present, orderId: " + request.orderId() + "!");
-            }
-            final Order order = orderRepository.findOrderWithItemsByIdForUpdate(request.orderId())
-                    .orElseThrow(() -> new OrderNotFoundException("Order with orderId: " + request.orderId() + " not found!"));
-            if (CANCELLED.equals(order.getStatus())) {
-                throw new OrderIsAlreadyCancelledException("Order: " + request.orderId() + " has already been cancelled");
-            } else if (canNotBeModified(order.getStatus())) {
-                throw new OrderChangeRestrictedException("Order: " + request.orderId() + " cannot be modified anymore!");
-            }
-            order.getItems().removeIf(existingItem -> {
-                boolean noSuchItem = noSuchItem(newItems, existingItem.getItemId());
-                if (noSuchItem) {
-                    existingItem.setOrder(null);
-                }
-                return noSuchItem;
-            });
-            final Map<UUID, OrderItem> orderItemsByIds = order.getItems().stream()
-                    .collect(toMap(OrderItem::getItemId, Function.identity()));
-            for (RequestItem requestItem : newItems) {
-                orderItemsByIds.compute(requestItem.itemId(), (k, v) -> {
-                    if (v == null) {
-                        final OrderItem orderItem = new OrderItem(requestItem.itemId(), requestItem.quantity(), order);
-                        order.getItems().add(orderItem);
-                        return orderItem;
-                    } else {
-                        v.setQuantity(requestItem.quantity());
-                        return v;
-                    }
-                });
-            }
-            log.info("Items were updated successfully: {}, requestId: {}", newItems, request.requestId());
-            order.setStatus(MODIFIED);
-            outboxEventService.persist(createOutboxEvent(order, order.getItems(), ORDER_MODIFIED, NEW));
-            publishTriggerEvent(new PublishmentTriggerEvent(request.orderId()));
-            log.info("Order patched: {}", order);
-            return order;
-        } finally {
-            metrics.recordOrderModificationTimer(orderModificationTimer);
+        final Set<RequestItem> newItems = request.itemsToUpdate();
+        if (CollectionUtils.isEmpty(newItems)) {
+            throw new UpdateRequestIsNotValidException("Items to update should be present, orderId: " + request.orderId() + "!");
         }
+        final Order order = orderRepository.findOrderWithItemsByIdForUpdate(request.orderId())
+                .orElseThrow(() -> new OrderNotFoundException("Order with orderId: " + request.orderId() + " not found!"));
+        if (CANCELLED.equals(order.getStatus())) {
+            throw new OrderIsAlreadyCancelledException("Order: " + request.orderId() + " has already been cancelled");
+        } else if (canNotBeModified(order.getStatus())) {
+            throw new OrderChangeRestrictedException("Order: " + request.orderId() + " cannot be modified anymore!");
+        }
+        order.getItems().removeIf(existingItem -> {
+            boolean noSuchItem = noSuchItem(newItems, existingItem.getItemId());
+            if (noSuchItem) {
+                existingItem.setOrder(null);
+            }
+            return noSuchItem;
+        });
+        final Map<UUID, OrderItem> orderItemsByIds = order.getItems().stream()
+                .collect(toMap(OrderItem::getItemId, Function.identity()));
+        for (RequestItem requestItem : newItems) {
+            orderItemsByIds.compute(requestItem.itemId(), (k, v) -> {
+                if (v == null) {
+                    final OrderItem orderItem = new OrderItem(requestItem.itemId(), requestItem.quantity(), order);
+                    order.getItems().add(orderItem);
+                    return orderItem;
+                } else {
+                    v.setQuantity(requestItem.quantity());
+                    return v;
+                }
+            });
+        }
+        log.info("Items were updated successfully: {}, requestId: {}", newItems, request.requestId());
+        order.setStatus(MODIFIED);
+        outboxEventService.persist(createOutboxEvent(order, order.getItems(), ORDER_MODIFIED, NEW));
+        publishTriggerEvent(new PublishmentTriggerEvent(request.orderId()));
+        log.info("Order patched: {}", order);
+        metrics.recordOrderModificationTimer(orderModificationTimer);
+        return order;
     }
 
     @Saga(INVENTORY_RESERVED)
