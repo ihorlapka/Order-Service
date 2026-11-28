@@ -30,9 +30,8 @@ public class OutboxConfig {
 
     @Bean
     public OutboxEventManager<OutboxEvent> outboxEventManager(OutboxProcessor<OutboxEvent> outboxProcessor,
-                                                              @Value("${outbox.timeout.after.failure.ms:5000}") int timeoutAfterFailureMs,
-                                                              OutboxMetrics outboxMetrics) {
-        return new OutboxEventManager<>(outboxProcessor, timeoutAfterFailureMs, outboxMetrics);
+                                                              @Value("${outbox.timeout.after.failure.ms:5000}") int timeoutAfterFailureMs) {
+        return new OutboxEventManager<>(outboxProcessor, timeoutAfterFailureMs);
     }
 
     @Bean

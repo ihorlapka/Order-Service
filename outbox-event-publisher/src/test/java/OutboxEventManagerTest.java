@@ -21,14 +21,11 @@ class OutboxEventManagerTest {
     @Mock
     private OutboxProcessor<?> outboxProcessor;
 
-    @Mock
-    private OutboxMetrics outboxMetrics;
-
     private OutboxEventManager<?> outboxEventManager;
 
     @BeforeEach
     void setUp() {
-        outboxEventManager = new OutboxEventManager<>(outboxProcessor, 1000, outboxMetrics);
+        outboxEventManager = new OutboxEventManager<>(outboxProcessor, 1000);
     }
 
     @AfterEach
