@@ -197,10 +197,4 @@ public class OrderService {
                 .map(RequestItem::itemId)
                 .noneMatch(itemIdToCheck::equals);
     }
-
-    private Set<UUID> getItemIds(Order order) {
-        return order.getItems().stream()
-                .map(OrderItem::getItemId)
-                .collect(toSet());
-    }
 }
